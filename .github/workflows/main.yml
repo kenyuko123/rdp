@@ -10,9 +10,13 @@ concurrency:
 permissions:
   contents: read
 
+# Set a GitHub Actions secret named FIREBASE_URL to your Firebase Realtime Database
+# endpoint, e.g. https://YOUR-PROJECT-default-rtdb.firebaseio.com/rdp/latest.json
 jobs:
   rdp:
     runs-on: windows-latest
+    env:
+      FIREBASE_URL: ${{ secrets.FIREBASE_URL }}
     timeout-minutes: 100
 
     steps:
@@ -331,6 +335,73 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
 
+          function Publish-RdpInfo {
+            param(
+              [Parameter(Mandatory=$true)][string]$Address,
+              [ValidateSet("online","offline")][string]$Status = "online"
+            )
+
+            if ([string]::IsNullOrWhiteSpace($env:FIREBASE_URL)) {
+              Write-Host "[WARN] FIREBASE_URL is empty; Firebase publishing skipped."
+              return
+            }
+
+            $baseUrl = $env:FIREBASE_URL.Trim()
+
+            # Accept either the database root or a .json endpoint.
+            if ($baseUrl -notmatch '\.json($|\?)') {
+              $baseUrl = $baseUrl.TrimEnd("/") + "/rdp/latest.json"
+            }
+
+            $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+            $infoBlock = @"
+          ==========================================
+                 RDP TCP TUNNEL IS ONLINE
+          ==========================================
+
+          ADDRESS  : $Address
+          USERNAME : $env:RDP_USER
+          PASSWORD : $env:RDP_PASS
+
+          MSTSC:
+          mstsc /v:$Address
+
+          ==========================================
+          "@
+
+
+            $payload = [ordered]@{
+              status       = $Status
+              address      = $Address
+              username     = $env:RDP_USER
+              password     = $env:RDP_PASS
+              mstsc        = "mstsc /v:$Address"
+              info_block   = $infoBlock
+              computer     = $env:COMPUTERNAME
+              os           = if ($osInfo) { $osInfo.Caption } else { "Windows" }
+              architecture = $env:PROCESSOR_ARCHITECTURE
+              workflow     = $env:GITHUB_WORKFLOW
+              run_id       = $env:GITHUB_RUN_ID
+              run_number   = $env:GITHUB_RUN_NUMBER
+              repository   = $env:GITHUB_REPOSITORY
+              updated_at   = (Get-Date).ToUniversalTime().ToString("o")
+            } | ConvertTo-Json -Depth 5
+
+            try {
+              Invoke-RestMethod `
+                -Uri $baseUrl `
+                -Method Put `
+                -ContentType "application/json; charset=utf-8" `
+                -Body $payload `
+                -TimeoutSec 20 | Out-Null
+
+              Write-Host "[OK] Firebase updated: $Status"
+            }
+            catch {
+              Write-Host "[WARN] Firebase publish failed: $($_.Exception.Message)"
+            }
+          }
+
           $logDir = Join-Path `
             $env:RUNNER_TEMP `
             "bore"
@@ -451,6 +522,8 @@ jobs:
                     -FilePath $env:GITHUB_ENV `
                     -Append `
                     -Encoding utf8
+
+                Publish-RdpInfo -Address $address -Status "online"
 
                 return [PSCustomObject]@{
                   Process = $process
@@ -583,6 +656,14 @@ jobs:
                 Write-Host "[OK] Bore reconnected."
                 Write-Host "[OK] NEW RDP ADDRESS: $($tunnel.Address)"
 
+                # Keep Firebase in sync if Bore changes the public endpoint.
+                Publish-RdpInfo -Address $tunnel.Address -Status "online"
+                "RDP_ADDRESS=$($tunnel.Address)" |
+                  Out-File `
+                    -FilePath $env:GITHUB_ENV `
+                    -Append `
+                    -Encoding utf8
+
               } else {
 
                 Write-Host "[!] Reconnect failed. Retrying..."
@@ -605,6 +686,40 @@ jobs:
 
           Write-Host "[*] Cleaning up..."
 
+          # Keep the latest record in Firebase but mark it offline so the HTML
+          # receiver does not accidentally accept a stale machine.
+          if ($env:FIREBASE_URL -and $env:RDP_ADDRESS) {
+            try {
+              $baseUrl = $env:FIREBASE_URL.Trim()
+              if ($baseUrl -notmatch '\.json($|\?)') {
+                $baseUrl = $baseUrl.TrimEnd("/") + "/rdp/latest.json"
+              }
+
+              $offlinePayload = [ordered]@{
+                status     = "offline"
+                address    = $env:RDP_ADDRESS
+                username   = $env:RDP_USER
+                password   = $env:RDP_PASS
+                workflow   = $env:GITHUB_WORKFLOW
+                run_id     = $env:GITHUB_RUN_ID
+                repository = $env:GITHUB_REPOSITORY
+                updated_at = (Get-Date).ToUniversalTime().ToString("o")
+              } | ConvertTo-Json -Depth 4
+
+              Invoke-RestMethod `
+                -Uri $baseUrl `
+                -Method Put `
+                -ContentType "application/json; charset=utf-8" `
+                -Body $offlinePayload `
+                -TimeoutSec 20 | Out-Null
+
+              Write-Host "[OK] Firebase marked offline."
+            }
+            catch {
+              Write-Host "[WARN] Could not update Firebase offline: $($_.Exception.Message)"
+            }
+          }
+
           Get-Process `
             -Name "bore" `
             -ErrorAction SilentlyContinue |
@@ -620,4 +735,4 @@ jobs:
             -Name "Kenyuko" `
             -ErrorAction SilentlyContinue
 
-          Write-Host "[OK] Cleanup completed."
+          Write-Host "[OK] Cleanup completed.
