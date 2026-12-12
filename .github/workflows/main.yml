@@ -23,7 +23,6 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-
           Write-Host "[*] Enabling Remote Desktop..."
 
           Set-ItemProperty `
@@ -55,7 +54,6 @@ jobs:
 
           Set-Service -Name TermService -StartupType Automatic
           Start-Service -Name TermService -ErrorAction SilentlyContinue
-
           Write-Host "[OK] RDP enabled."
 
       # ============================================================
@@ -65,7 +63,6 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-
           $username = "Kenyuko"
           $upper = "ABCDEFGHJKLMNPQRSTUVWXYZ".ToCharArray()
           $lower = "abcdefghijkmnopqrstuvwxyz".ToCharArray()
@@ -87,7 +84,6 @@ jobs:
           $chars += Get-RandomChar $lower
           $chars += Get-RandomChar $digits
           $chars += Get-RandomChar $special
-
           while ($chars.Count -lt 20) {
             $chars += Get-RandomChar $all
           }
@@ -103,7 +99,6 @@ jobs:
 
           $password = -join $chars
           $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
-
           $oldUser = Get-LocalUser -Name $username -ErrorAction SilentlyContinue
           if ($oldUser) {
             Remove-LocalUser -Name $username -ErrorAction SilentlyContinue
@@ -119,7 +114,6 @@ jobs:
 
           Add-LocalGroupMember -Group "Administrators" -Member $username -ErrorAction SilentlyContinue
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username -ErrorAction SilentlyContinue
-
           "RDP_USER=$username" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "RDP_PASS=$password" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -139,7 +133,6 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-
           $service = Get-Service -Name TermService
           if ($service.Status -ne "Running") {
             Start-Service -Name TermService
@@ -169,12 +162,10 @@ jobs:
 
           $dir = Join-Path $env:RUNNER_TEMP "bore"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-
-          # Use the exact official asset name; do not depend on a loose API filter.
           $url = "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip"
           $zip = Join-Path $dir "bore-windows-x64.zip"
-
           $downloaded = $false
+
           for ($attempt = 1; $attempt -le 4; $attempt++) {
             try {
               Write-Host "[*] Download attempt $attempt/4..."
@@ -197,7 +188,6 @@ jobs:
           }
 
           Expand-Archive -Path $zip -DestinationPath $dir -Force
-
           $bore = Get-ChildItem -Path $dir -Filter "bore.exe" -Recurse -File |
             Select-Object -First 1
 
@@ -212,7 +202,6 @@ jobs:
 
           "BORE_EXE=$($bore.FullName)" |
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
           Write-Host "[OK] Bore installed: $($bore.FullName)"
 
       # ============================================================
@@ -222,7 +211,6 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Continue"
-
           $logDir = Join-Path $env:RUNNER_TEMP "bore"
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
           $borePath = $env:BORE_EXE
@@ -234,18 +222,14 @@ jobs:
           function Start-BoreTunnel {
             $stdoutFile = Join-Path $logDir "stdout.txt"
             $stderrFile = Join-Path $logDir "stderr.txt"
-
             Remove-Item $stdoutFile,$stderrFile -Force -ErrorAction SilentlyContinue
 
-            Write-Host "[*] Starting Bore..."
-            Write-Host "[*] Local target: 127.0.0.1:3389"
-
-            $arguments = @("local", "3389", "--to", "bore.pub")
-
+            Write-Host "[*] Launching Bore client..."
+            Write-Host "[*] Target: 127.0.0.1:3389 -> bore.pub"
             try {
-              $process = Start-Process `
+              $proc = Start-Process `
                 -FilePath $borePath `
-                -ArgumentList $arguments `
+                -ArgumentList @("local", "3389", "--to", "bore.pub") `
                 -WorkingDirectory $logDir `
                 -RedirectStandardOutput $stdoutFile `
                 -RedirectStandardError $stderrFile `
@@ -253,98 +237,120 @@ jobs:
                 -WindowStyle Hidden
             }
             catch {
-              Write-Host "[ERROR] Could not start Bore: $($_.Exception.Message)"
+              Write-Host "[BORE START ERROR] $($_.Exception.Message)"
               return $null
             }
 
-            if (-not $process) {
-              Write-Host "[ERROR] Could not start Bore."
+            if (-not $proc) {
+              Write-Host "[BORE START ERROR] Start-Process returned no process."
               return $null
             }
 
-            Write-Host "[OK] Bore started. PID = $($process.Id)"
+            Write-Host "[*] Bore process started. PID=$($proc.Id)"
+            $deadline = (Get-Date).AddSeconds(60)
+            $address = $null
+            $lastShown = ""
 
-            for ($i = 0; $i -lt 30; $i++) {
+            while ((Get-Date) -lt $deadline) {
               Start-Sleep -Seconds 1
-              $process.Refresh()
+              $proc.Refresh()
 
-              $output = ""
+              $outText = ""
+              $errText = ""
               if (Test-Path $stdoutFile) {
-                $output += Get-Content -Path $stdoutFile -Raw -ErrorAction SilentlyContinue
+                $outText = Get-Content -Path $stdoutFile -Raw -ErrorAction SilentlyContinue
               }
               if (Test-Path $stderrFile) {
-                $output += "`n" + (Get-Content -Path $stderrFile -Raw -ErrorAction SilentlyContinue)
+                $errText = Get-Content -Path $stderrFile -Raw -ErrorAction SilentlyContinue
               }
+              $combined = "$outText`n$errText"
 
+              # Bore prints: "listening at bore.pub:<port>".
+              # IMPORTANT: use \s (not \\s) in a PowerShell single-quoted regex.
               $match = [regex]::Match(
-                $output,
-                'listening at\\s+(?:[a-zA-Z0-9.-]+:)?([a-zA-Z0-9.-]+):([0-9]+)',
+                $combined,
+                '(?im)listening\s+at\s+(?<host>[a-z0-9.-]+):(?<port>\d{1,5})',
                 [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
               )
 
               if ($match.Success) {
-                $address = "$($match.Groups[1].Value):$($match.Groups[2].Value)"
-
-                Write-Host ""
-                Write-Host "=========================================="
-                Write-Host "       RDP TCP TUNNEL IS ONLINE"
-                Write-Host "=========================================="
-                Write-Host "ADDRESS  : $address"
-                Write-Host "USERNAME : $env:RDP_USER"
-                Write-Host "PASSWORD : $env:RDP_PASS"
-                Write-Host "MSTSC: mstsc /v:$address"
-                Write-Host "=========================================="
-
-                "RDP_ADDRESS=$address" |
-                  Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-                return [PSCustomObject]@{
-                  Process = $process
-                  Address = $address
+                $hostName = $match.Groups["host"].Value
+                $port = [int]$match.Groups["port"].Value
+                if ($port -ge 1 -and $port -le 65535) {
+                  $address = "${hostName}:$port"
+                  break
                 }
               }
 
-              if ($process.HasExited) {
+              if ($combined -and $combined -ne $lastShown) {
+                Write-Host "[BORE OUTPUT] $combined"
+                $lastShown = $combined
+              }
+
+              if ($proc.HasExited) {
+                Write-Host "[!] Bore exited with code $($proc.ExitCode)."
                 break
               }
             }
 
-            Write-Host "[!] Bore did not provide a public address within 30 seconds."
-            Write-Host "[BORE EXITED] $($process.HasExited)"
-            Write-Host "[BORE STDOUT]"
-            if (Test-Path $stdoutFile) { Get-Content $stdoutFile -ErrorAction SilentlyContinue }
-            Write-Host "[BORE STDERR]"
-            if (Test-Path $stderrFile) { Get-Content $stderrFile -ErrorAction SilentlyContinue }
+            if (-not $address) {
+              Write-Host "[!] Bore did not announce a valid public endpoint."
+              Write-Host "[BORE EXITED] $($proc.HasExited)"
+              Write-Host "[BORE STDOUT]"
+              if (Test-Path $stdoutFile) { Get-Content $stdoutFile -ErrorAction SilentlyContinue }
+              Write-Host "[BORE STDERR]"
+              if (Test-Path $stderrFile) { Get-Content $stderrFile -ErrorAction SilentlyContinue }
+              if (-not $proc.HasExited) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              }
+              return $null
+            }
 
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-            return $null
+            Write-Host ""
+            Write-Host "=========================================="
+            Write-Host "       RDP TCP TUNNEL IS ONLINE"
+            Write-Host "=========================================="
+            Write-Host "ADDRESS  : $address"
+            Write-Host "USERNAME : $env:RDP_USER"
+            Write-Host "PASSWORD : $env:RDP_PASS"
+            Write-Host "MSTSC: mstsc /v:$address"
+            Write-Host "=========================================="
+            "RDP_ADDRESS=$address" |
+              Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+            return [PSCustomObject]@{
+              Process = $proc
+              Address = $address
+            }
           }
 
-          # Retry initial connection instead of failing on the first transient error.
+          # Keep retrying transient startup/network failures for up to 10 minutes.
           $tunnel = $null
           $initialDeadline = (Get-Date).AddMinutes(10)
+          $attempt = 0
 
           while (-not $tunnel -and (Get-Date) -lt $initialDeadline) {
+            $attempt++
+            Write-Host "[*] Bore connection attempt $attempt..."
             $tunnel = Start-BoreTunnel
+
             if (-not $tunnel) {
-              Write-Host "[!] Initial Bore connection failed. Retrying in 10 seconds..."
-              Start-Sleep -Seconds 10
+              Write-Host "[!] Bore startup failed. Next retry in 8 seconds."
+              Start-Sleep -Seconds 8
             }
           }
 
           if (-not $tunnel) {
-            throw "[ERROR] Could not establish the initial Bore tunnel within 10 minutes."
+            throw "[ERROR] Bore could not establish a tunnel after 10 minutes. See BORE STDOUT/STDERR above."
           }
 
-          # Keep the RDP session alive for 180 minutes after the first tunnel is online.
-          $totalSeconds = 3 * 60 * 60
-          $stopAt = (Get-Date).AddSeconds($totalSeconds)
-          $lastRdpWarning = $null
+          # Count the 3-hour session from the first successful public endpoint.
+          $stopAt = (Get-Date).AddHours(3)
+          $lastRdpWarning = [datetime]::MinValue
 
           while ((Get-Date) -lt $stopAt) {
             Start-Sleep -Seconds 5
 
-            # Check and restore the RDP service.
             $service = Get-Service -Name TermService -ErrorAction SilentlyContinue
             if ($service -and $service.Status -ne "Running") {
               Write-Host "[!] TermService stopped. Restarting..."
@@ -352,41 +358,32 @@ jobs:
               Start-Sleep -Seconds 2
             }
 
-            # Check whether TCP 3389 is listening.
             $rdpPort = Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue
             if (-not $rdpPort) {
-              if (-not $lastRdpWarning -or ((Get-Date) - $lastRdpWarning).TotalSeconds -ge 30) {
+              if (((Get-Date) - $lastRdpWarning).TotalSeconds -ge 30) {
                 Write-Host "[!] TCP 3389 is not listening. Restarting TermService..."
                 $lastRdpWarning = Get-Date
               }
-
               Restart-Service -Name TermService -Force -ErrorAction SilentlyContinue
               Start-Sleep -Seconds 2
             }
 
-            # Check Bore process; reconnect if it exited.
-            $boreProcess = $null
-            if ($tunnel -and $tunnel.Process) {
-              $boreProcess = Get-Process -Id $tunnel.Process.Id -ErrorAction SilentlyContinue
-            }
-
+            $boreProcess = Get-Process -Id $tunnel.Process.Id -ErrorAction SilentlyContinue
             if (-not $boreProcess) {
-              Write-Host "[!] Bore tunnel stopped. Reconnecting..."
-
+              Write-Host "[!] Bore process exited. Reconnecting..."
               $newTunnel = Start-BoreTunnel
               if ($newTunnel) {
                 $tunnel = $newTunnel
-                Write-Host "[OK] Bore reconnected."
-                Write-Host "[OK] NEW RDP ADDRESS: $($tunnel.Address)"
+                Write-Host "[OK] Bore reconnected. NEW RDP ADDRESS: $($tunnel.Address)"
               }
               else {
-                Write-Host "[!] Reconnect failed. Will retry."
+                Write-Host "[!] Reconnect failed; retrying in 8 seconds."
+                Start-Sleep -Seconds 8
               }
             }
           }
 
-          Write-Host ""
-          Write-Host "[OK] 3-hour RDP session completed."
+          Write-Host "[OK] Three-hour RDP session completed."
 
       # ============================================================
       # CLEANUP
