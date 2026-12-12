@@ -165,46 +165,55 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          Write-Host "[*] Installing Bore TCP tunnel..."
+          Write-Host "[*] Installing official Bore v0.6.0 for Windows x64..."
 
           $dir = Join-Path $env:RUNNER_TEMP "bore"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
-          $api = Invoke-RestMethod `
-            -Uri "https://api.github.com/repos/ekzhang/bore/releases/latest" `
-            -Headers @{ "User-Agent" = "GitHub-Actions" }
+          # Use the exact official asset name; do not depend on a loose API filter.
+          $url = "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $dir "bore-windows-x64.zip"
 
-          $asset = $api.assets |
-            Where-Object {
-              $_.name -match "windows" -and
-              $_.name -match "x86_64" -and
-              $_.name -match "\.zip$"
-            } |
-            Select-Object -First 1
-
-          if (-not $asset) {
-            Write-Host "[ERROR] Bore Windows x86_64 release not found."
-            $api.assets | ForEach-Object { Write-Host $_.name }
-            throw "Bore release asset unavailable."
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            try {
+              Write-Host "[*] Download attempt $attempt/4..."
+              Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 60
+              if ((Test-Path $zip) -and (Get-Item $zip).Length -gt 10000) {
+                $downloaded = $true
+                break
+              }
+              throw "Downloaded archive is missing or unexpectedly small."
+            }
+            catch {
+              Write-Host "[!] Download failed: $($_.Exception.Message)"
+              Remove-Item $zip -Force -ErrorAction SilentlyContinue
+              if ($attempt -lt 4) { Start-Sleep -Seconds 5 }
+            }
           }
 
-          Write-Host "[OK] Bore release: $($asset.name)"
+          if (-not $downloaded) {
+            throw "[ERROR] Could not download the official Bore Windows x64 release."
+          }
 
-          $zip = Join-Path $dir "bore.zip"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath $dir -Force
 
           $bore = Get-ChildItem -Path $dir -Filter "bore.exe" -Recurse -File |
             Select-Object -First 1
 
           if (-not $bore) {
-            throw "[ERROR] bore.exe was not found."
+            throw "[ERROR] bore.exe was not found after extracting the official archive."
+          }
+
+          & $bore.FullName --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "[ERROR] bore.exe failed its version check."
           }
 
           "BORE_EXE=$($bore.FullName)" |
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          Write-Host "[OK] Bore executable: $($bore.FullName)"
+          Write-Host "[OK] Bore installed: $($bore.FullName)"
 
       # ============================================================
       # START BORE + KEEP RDP ALIVE FOR 3 HOURS
@@ -269,7 +278,7 @@ jobs:
 
               $match = [regex]::Match(
                 $output,
-                'listening at ([a-zA-Z0-9.-]+):([0-9]+)',
+                'listening at\\s+(?:[a-zA-Z0-9.-]+:)?([a-zA-Z0-9.-]+):([0-9]+)',
                 [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
               )
 
@@ -301,7 +310,10 @@ jobs:
             }
 
             Write-Host "[!] Bore did not provide a public address within 30 seconds."
+            Write-Host "[BORE EXITED] $($process.HasExited)"
+            Write-Host "[BORE STDOUT]"
             if (Test-Path $stdoutFile) { Get-Content $stdoutFile -ErrorAction SilentlyContinue }
+            Write-Host "[BORE STDERR]"
             if (Test-Path $stderrFile) { Get-Content $stderrFile -ErrorAction SilentlyContinue }
 
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
