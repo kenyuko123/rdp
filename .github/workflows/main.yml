@@ -10,16 +10,12 @@ concurrency:
 permissions:
   contents: read
 
-# Set a GitHub Actions secret named FIREBASE_URL to your Firebase Realtime Database
-# endpoint, e.g. https://YOUR-PROJECT-default-rtdb.firebaseio.com/rdp/latest.json
 jobs:
   rdp:
     runs-on: windows-latest
-    
-    timeout-minutes: 100
+    timeout-minutes: 200
 
     steps:
-
       # ============================================================
       # ENABLE RDP
       # ============================================================
@@ -57,16 +53,10 @@ jobs:
             -Profile Any |
             Out-Host
 
-          Set-Service `
-            -Name TermService `
-            -StartupType Automatic
-
-          Start-Service `
-            -Name TermService `
-            -ErrorAction SilentlyContinue
+          Set-Service -Name TermService -StartupType Automatic
+          Start-Service -Name TermService -ErrorAction SilentlyContinue
 
           Write-Host "[OK] RDP enabled."
-
 
       # ============================================================
       # CREATE RDP USER
@@ -77,42 +67,22 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           $username = "Kenyuko"
-
           $upper = "ABCDEFGHJKLMNPQRSTUVWXYZ".ToCharArray()
           $lower = "abcdefghijkmnopqrstuvwxyz".ToCharArray()
           $digits = "23456789".ToCharArray()
-
-          $special = @(
-            [char]33
-            [char]64
-            [char]35
-            [char]36
-            [char]37
-            [char]95
-            [char]45
-            [char]43
-            [char]61
-          )
-
+          $special = @([char]33,[char]64,[char]35,[char]36,[char]37,[char]95,[char]45,[char]43,[char]61)
           $all = $upper + $lower + $digits + $special
-
           $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 
           function Get-RandomChar {
-            param(
-              [char[]]$Chars
-            )
-
+            param([char[]]$Chars)
             $bytes = New-Object byte[] 4
             $rng.GetBytes($bytes)
-
             $number = [BitConverter]::ToUInt32($bytes, 0)
-
             return $Chars[$number % $Chars.Length]
           }
 
           $chars = @()
-
           $chars += Get-RandomChar $upper
           $chars += Get-RandomChar $lower
           $chars += Get-RandomChar $digits
@@ -123,32 +93,20 @@ jobs:
           }
 
           for ($i = $chars.Count - 1; $i -gt 0; $i--) {
-
             $bytes = New-Object byte[] 4
             $rng.GetBytes($bytes)
-
             $j = [BitConverter]::ToUInt32($bytes, 0) % ($i + 1)
-
             $tmp = $chars[$i]
             $chars[$i] = $chars[$j]
             $chars[$j] = $tmp
           }
 
           $password = -join $chars
+          $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
 
-          $securePassword = ConvertTo-SecureString `
-            $password `
-            -AsPlainText `
-            -Force
-
-          $oldUser = Get-LocalUser `
-            -Name $username `
-            -ErrorAction SilentlyContinue
-
+          $oldUser = Get-LocalUser -Name $username -ErrorAction SilentlyContinue
           if ($oldUser) {
-            Remove-LocalUser `
-              -Name $username `
-              -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $username -ErrorAction SilentlyContinue
           }
 
           New-LocalUser `
@@ -159,40 +117,20 @@ jobs:
             -PasswordNeverExpires:$true `
             -UserMayNotChangePassword:$true
 
-          Add-LocalGroupMember `
-            -Group "Administrators" `
-            -Member $username `
-            -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Administrators" -Member $username -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username -ErrorAction SilentlyContinue
 
-          Add-LocalGroupMember `
-            -Group "Remote Desktop Users" `
-            -Member $username `
-            -ErrorAction SilentlyContinue
-
-          "RDP_USER=$username" |
-            Out-File `
-              -FilePath $env:GITHUB_ENV `
-              -Append `
-              -Encoding utf8
-
-          "RDP_PASS=$password" |
-            Out-File `
-              -FilePath $env:GITHUB_ENV `
-              -Append `
-              -Encoding utf8
+          "RDP_USER=$username" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RDP_PASS=$password" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           Write-Host ""
           Write-Host "=========================================="
           Write-Host "          RDP LOGIN INFORMATION"
           Write-Host "=========================================="
-          Write-Host ""
           Write-Host "USERNAME : $username"
           Write-Host "PASSWORD : $password"
-          Write-Host ""
           Write-Host "=========================================="
-
           Write-Host "[OK] User created."
-
 
       # ============================================================
       # VERIFY RDP
@@ -202,42 +140,23 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $service = Get-Service `
-            -Name TermService
-
+          $service = Get-Service -Name TermService
           if ($service.Status -ne "Running") {
-
-            Start-Service `
-              -Name TermService
-
-            Start-Sleep -Seconds 2
+            Start-Service -Name TermService
+            Start-Sleep -Seconds 3
           }
 
-          $listening = Get-NetTCPConnection `
-            -LocalPort 3389 `
-            -State Listen `
-            -ErrorAction SilentlyContinue
-
+          $listening = Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue
           if (-not $listening) {
-
-            Write-Host "[ERROR] TCP 3389 is not listening."
-
-            exit 1
+            throw "[ERROR] TCP 3389 is not listening."
           }
 
-          $user = Get-LocalUser `
-            -Name "Kenyuko" `
-            -ErrorAction SilentlyContinue
-
+          $user = Get-LocalUser -Name "Kenyuko" -ErrorAction SilentlyContinue
           if (-not $user) {
-
-            Write-Host "[ERROR] RDP user does not exist."
-
-            exit 1
+            throw "[ERROR] RDP user does not exist."
           }
 
           Write-Host "[OK] RDP is ready."
-
 
       # ============================================================
       # INSTALL BORE
@@ -246,24 +165,14 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-
           Write-Host "[*] Installing Bore TCP tunnel..."
 
-          $dir = Join-Path `
-            $env:RUNNER_TEMP `
-            "bore"
-
-          New-Item `
-            -ItemType Directory `
-            -Force `
-            -Path $dir |
-            Out-Null
+          $dir = Join-Path $env:RUNNER_TEMP "bore"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
           $api = Invoke-RestMethod `
             -Uri "https://api.github.com/repos/ekzhang/bore/releases/latest" `
-            -Headers @{
-              "User-Agent" = "GitHub-Actions"
-            }
+            -Headers @{ "User-Agent" = "GitHub-Actions" }
 
           $asset = $api.assets |
             Where-Object {
@@ -274,222 +183,88 @@ jobs:
             Select-Object -First 1
 
           if (-not $asset) {
-
             Write-Host "[ERROR] Bore Windows x86_64 release not found."
-
-            $api.assets |
-              ForEach-Object {
-                Write-Host $_.name
-              }
-
-            exit 1
+            $api.assets | ForEach-Object { Write-Host $_.name }
+            throw "Bore release asset unavailable."
           }
 
           Write-Host "[OK] Bore release: $($asset.name)"
 
-          $zip = Join-Path `
-            $dir `
-            "bore.zip"
+          $zip = Join-Path $dir "bore.zip"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
 
-          Invoke-WebRequest `
-            -Uri $asset.browser_download_url `
-            -OutFile $zip
-
-          Expand-Archive `
-            -Path $zip `
-            -DestinationPath $dir `
-            -Force
-
-          $bore = Get-ChildItem `
-            -Path $dir `
-            -Filter "bore.exe" `
-            -Recurse `
-            -File |
+          $bore = Get-ChildItem -Path $dir -Filter "bore.exe" -Recurse -File |
             Select-Object -First 1
 
           if (-not $bore) {
-
-            Write-Host "[ERROR] bore.exe was not found."
-
-            exit 1
+            throw "[ERROR] bore.exe was not found."
           }
 
-          $borePath = $bore.FullName
+          "BORE_EXE=$($bore.FullName)" |
+            Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          Write-Host "[OK] Bore executable:"
-          Write-Host $borePath
-
-          "BORE_EXE=$borePath" |
-            Out-File `
-              -FilePath $env:GITHUB_ENV `
-              -Append `
-              -Encoding utf8
-
+          Write-Host "[OK] Bore executable: $($bore.FullName)"
 
       # ============================================================
-      # START BORE + KEEP RDP ALIVE 90 MINUTES
+      # START BORE + KEEP RDP ALIVE FOR 3 HOURS
       # ============================================================
       - name: Start Bore And Keep RDP Alive
         shell: powershell
         run: |
           $ErrorActionPreference = "Continue"
 
-          function Publish-RdpInfo {
-            param(
-              [Parameter(Mandatory=$true)][string]$Address,
-              [ValidateSet("online","offline")][string]$Status = "online"
-            )
-
-            if ([string]::IsNullOrWhiteSpace($env:FIREBASE_URL)) {
-              Write-Host "[WARN] FIREBASE_URL is empty; Firebase publishing skipped."
-              return
-            }
-
-            $baseUrl = $env:FIREBASE_URL.Trim()
-
-            # Accept either the database root or a .json endpoint.
-            if ($baseUrl -notmatch '\.json($|\?)') {
-              $baseUrl = $baseUrl.TrimEnd("/") + "/rdp/latest.json"
-            }
-
-            $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
-            $infoBlock = @"
-          ==========================================
-                 RDP TCP TUNNEL IS ONLINE
-          ==========================================
-
-          ADDRESS  : $Address
-          USERNAME : $env:RDP_USER
-          PASSWORD : $env:RDP_PASS
-
-          MSTSC:
-          mstsc /v:$Address
-
-          ==========================================
-          "@
-
-
-            $payload = [ordered]@{
-              status       = $Status
-              address      = $Address
-              username     = $env:RDP_USER
-              password     = $env:RDP_PASS
-              mstsc        = "mstsc /v:$Address"
-              info_block   = $infoBlock
-              computer     = $env:COMPUTERNAME
-              os           = if ($osInfo) { $osInfo.Caption } else { "Windows" }
-              architecture = $env:PROCESSOR_ARCHITECTURE
-              workflow     = $env:GITHUB_WORKFLOW
-              run_id       = $env:GITHUB_RUN_ID
-              run_number   = $env:GITHUB_RUN_NUMBER
-              repository   = $env:GITHUB_REPOSITORY
-              updated_at   = (Get-Date).ToUniversalTime().ToString("o")
-            } | ConvertTo-Json -Depth 5
-
-            try {
-              Invoke-RestMethod `
-                -Uri $baseUrl `
-                -Method Put `
-                -ContentType "application/json; charset=utf-8" `
-                -Body $payload `
-                -TimeoutSec 20 | Out-Null
-
-              Write-Host "[OK] Firebase updated: $Status"
-            }
-            catch {
-              Write-Host "[WARN] Firebase publish failed: $($_.Exception.Message)"
-            }
-          }
-
-          $logDir = Join-Path `
-            $env:RUNNER_TEMP `
-            "bore"
-
-          New-Item `
-            -ItemType Directory `
-            -Force `
-            -Path $logDir |
-            Out-Null
-
+          $logDir = Join-Path $env:RUNNER_TEMP "bore"
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
           $borePath = $env:BORE_EXE
 
-          if (-not $borePath) {
-
-            Write-Host "[ERROR] BORE_EXE is empty."
-
-            exit 1
+          if (-not $borePath -or -not (Test-Path $borePath)) {
+            throw "[ERROR] BORE_EXE is missing or invalid."
           }
 
           function Start-BoreTunnel {
+            $stdoutFile = Join-Path $logDir "stdout.txt"
+            $stderrFile = Join-Path $logDir "stderr.txt"
 
-            $stdoutFile = Join-Path `
-              $logDir `
-              "stdout.txt"
-
-            $stderrFile = Join-Path `
-              $logDir `
-              "stderr.txt"
-
-            Remove-Item `
-              $stdoutFile `
-              -Force `
-              -ErrorAction SilentlyContinue
-
-            Remove-Item `
-              $stderrFile `
-              -Force `
-              -ErrorAction SilentlyContinue
+            Remove-Item $stdoutFile,$stderrFile -Force -ErrorAction SilentlyContinue
 
             Write-Host "[*] Starting Bore..."
             Write-Host "[*] Local target: 127.0.0.1:3389"
 
-            $arguments = @(
-              "local"
-              "3389"
-              "--to"
-              "bore.pub"
-            )
+            $arguments = @("local", "3389", "--to", "bore.pub")
 
-            $process = Start-Process `
-              -FilePath $borePath `
-              -ArgumentList $arguments `
-              -WorkingDirectory $logDir `
-              -RedirectStandardOutput $stdoutFile `
-              -RedirectStandardError $stderrFile `
-              -PassThru `
-              -WindowStyle Hidden
+            try {
+              $process = Start-Process `
+                -FilePath $borePath `
+                -ArgumentList $arguments `
+                -WorkingDirectory $logDir `
+                -RedirectStandardOutput $stdoutFile `
+                -RedirectStandardError $stderrFile `
+                -PassThru `
+                -WindowStyle Hidden
+            }
+            catch {
+              Write-Host "[ERROR] Could not start Bore: $($_.Exception.Message)"
+              return $null
+            }
 
             if (-not $process) {
-
               Write-Host "[ERROR] Could not start Bore."
-
               return $null
             }
 
             Write-Host "[OK] Bore started. PID = $($process.Id)"
 
             for ($i = 0; $i -lt 30; $i++) {
-
               Start-Sleep -Seconds 1
+              $process.Refresh()
 
               $output = ""
-
               if (Test-Path $stdoutFile) {
-
-                $output += Get-Content `
-                  -Path $stdoutFile `
-                  -Raw `
-                  -ErrorAction SilentlyContinue
+                $output += Get-Content -Path $stdoutFile -Raw -ErrorAction SilentlyContinue
               }
-
               if (Test-Path $stderrFile) {
-
-                $output += "`n"
-
-                $output += Get-Content `
-                  -Path $stderrFile `
-                  -Raw `
-                  -ErrorAction SilentlyContinue
+                $output += "`n" + (Get-Content -Path $stderrFile -Raw -ErrorAction SilentlyContinue)
               }
 
               $match = [regex]::Match(
@@ -499,30 +274,20 @@ jobs:
               )
 
               if ($match.Success) {
-
                 $address = "$($match.Groups[1].Value):$($match.Groups[2].Value)"
 
                 Write-Host ""
                 Write-Host "=========================================="
                 Write-Host "       RDP TCP TUNNEL IS ONLINE"
                 Write-Host "=========================================="
-                Write-Host ""
                 Write-Host "ADDRESS  : $address"
                 Write-Host "USERNAME : $env:RDP_USER"
                 Write-Host "PASSWORD : $env:RDP_PASS"
-                Write-Host ""
-                Write-Host "MSTSC:"
-                Write-Host "mstsc /v:$address"
-                Write-Host ""
+                Write-Host "MSTSC: mstsc /v:$address"
                 Write-Host "=========================================="
 
                 "RDP_ADDRESS=$address" |
-                  Out-File `
-                    -FilePath $env:GITHUB_ENV `
-                    -Append `
-                    -Encoding utf8
-
-                Publish-RdpInfo -Address $address -Status "online"
+                  Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
                 return [PSCustomObject]@{
                   Process = $process
@@ -535,144 +300,81 @@ jobs:
               }
             }
 
-            Write-Host ""
-            Write-Host "========== BORE OUTPUT =========="
+            Write-Host "[!] Bore did not provide a public address within 30 seconds."
+            if (Test-Path $stdoutFile) { Get-Content $stdoutFile -ErrorAction SilentlyContinue }
+            if (Test-Path $stderrFile) { Get-Content $stderrFile -ErrorAction SilentlyContinue }
 
-            if (Test-Path $stdoutFile) {
-              Get-Content `
-                -Path $stdoutFile `
-                -ErrorAction SilentlyContinue
-            }
-
-            if (Test-Path $stderrFile) {
-              Get-Content `
-                -Path $stderrFile `
-                -ErrorAction SilentlyContinue
-            }
-
-            Write-Host "================================="
-
-            Stop-Process `
-              -Id $process.Id `
-              -Force `
-              -ErrorAction SilentlyContinue
-
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
             return $null
           }
 
+          # Retry initial connection instead of failing on the first transient error.
+          $tunnel = $null
+          $initialDeadline = (Get-Date).AddMinutes(10)
 
-          # ========================================================
-          # INITIAL CONNECTION
-          # ========================================================
-
-          $tunnel = Start-BoreTunnel
-
-          if (-not $tunnel) {
-
-            Write-Host "[ERROR] Initial Bore connection failed."
-
-            exit 1
+          while (-not $tunnel -and (Get-Date) -lt $initialDeadline) {
+            $tunnel = Start-BoreTunnel
+            if (-not $tunnel) {
+              Write-Host "[!] Initial Bore connection failed. Retrying in 10 seconds..."
+              Start-Sleep -Seconds 10
+            }
           }
 
+          if (-not $tunnel) {
+            throw "[ERROR] Could not establish the initial Bore tunnel within 10 minutes."
+          }
 
-          # ========================================================
-          # 90 MINUTE KEEP-ALIVE
-          # No periodic status output.
-          # ========================================================
+          # Keep the RDP session alive for 180 minutes after the first tunnel is online.
+          $totalSeconds = 3 * 60 * 60
+          $stopAt = (Get-Date).AddSeconds($totalSeconds)
+          $lastRdpWarning = $null
 
-          $totalSeconds = 90 * 60
-          $elapsed = 0
+          while ((Get-Date) -lt $stopAt) {
+            Start-Sleep -Seconds 5
 
-          while ($elapsed -lt $totalSeconds) {
-
-            Start-Sleep -Seconds 1
-
-            $elapsed++
-
-
-            # ------------------------------------------------------
-            # RDP SERVICE
-            # ------------------------------------------------------
-
-            $service = Get-Service `
-              -Name TermService `
-              -ErrorAction SilentlyContinue
-
+            # Check and restore the RDP service.
+            $service = Get-Service -Name TermService -ErrorAction SilentlyContinue
             if ($service -and $service.Status -ne "Running") {
-
               Write-Host "[!] TermService stopped. Restarting..."
-
-              Start-Service `
-                -Name TermService `
-                -ErrorAction SilentlyContinue
+              Start-Service -Name TermService -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 2
             }
 
-
-            # ------------------------------------------------------
-            # RDP PORT
-            # ------------------------------------------------------
-
-            $rdpPort = Get-NetTCPConnection `
-              -LocalPort 3389 `
-              -State Listen `
-              -ErrorAction SilentlyContinue
-
+            # Check whether TCP 3389 is listening.
+            $rdpPort = Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue
             if (-not $rdpPort) {
+              if (-not $lastRdpWarning -or ((Get-Date) - $lastRdpWarning).TotalSeconds -ge 30) {
+                Write-Host "[!] TCP 3389 is not listening. Restarting TermService..."
+                $lastRdpWarning = Get-Date
+              }
 
-              Write-Host "[!] TCP 3389 stopped listening."
-              Write-Host "[*] Restarting TermService..."
-
-              Start-Service `
-                -Name TermService `
-                -ErrorAction SilentlyContinue
+              Restart-Service -Name TermService -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 2
             }
 
-
-            # ------------------------------------------------------
-            # BORE
-            # ------------------------------------------------------
-
+            # Check Bore process; reconnect if it exited.
             $boreProcess = $null
-
             if ($tunnel -and $tunnel.Process) {
-
-              $boreProcess = Get-Process `
-                -Id $tunnel.Process.Id `
-                -ErrorAction SilentlyContinue
+              $boreProcess = Get-Process -Id $tunnel.Process.Id -ErrorAction SilentlyContinue
             }
 
             if (-not $boreProcess) {
-
-              Write-Host "[!] Bore tunnel stopped."
-              Write-Host "[*] Reconnecting..."
+              Write-Host "[!] Bore tunnel stopped. Reconnecting..."
 
               $newTunnel = Start-BoreTunnel
-
               if ($newTunnel) {
-
                 $tunnel = $newTunnel
-
                 Write-Host "[OK] Bore reconnected."
                 Write-Host "[OK] NEW RDP ADDRESS: $($tunnel.Address)"
-
-                # Keep Firebase in sync if Bore changes the public endpoint.
-                Publish-RdpInfo -Address $tunnel.Address -Status "online"
-                "RDP_ADDRESS=$($tunnel.Address)" |
-                  Out-File `
-                    -FilePath $env:GITHUB_ENV `
-                    -Append `
-                    -Encoding utf8
-
-              } else {
-
-                Write-Host "[!] Reconnect failed. Retrying..."
+              }
+              else {
+                Write-Host "[!] Reconnect failed. Will retry."
               }
             }
           }
 
           Write-Host ""
-          Write-Host "[OK] 90-minute RDP session completed."
-
+          Write-Host "[OK] 3-hour RDP session completed."
 
       # ============================================================
       # CLEANUP
@@ -682,49 +384,10 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Continue"
-
           Write-Host "[*] Cleaning up..."
 
-          # Keep the latest record in Firebase but mark it offline so the HTML
-          # receiver does not accidentally accept a stale machine.
-          if ($env:FIREBASE_URL -and $env:RDP_ADDRESS) {
-            try {
-              $baseUrl = $env:FIREBASE_URL.Trim()
-              if ($baseUrl -notmatch '\.json($|\?)') {
-                $baseUrl = $baseUrl.TrimEnd("/") + "/rdp/latest.json"
-              }
-
-              $offlinePayload = [ordered]@{
-                status     = "offline"
-                address    = $env:RDP_ADDRESS
-                username   = $env:RDP_USER
-                password   = $env:RDP_PASS
-                workflow   = $env:GITHUB_WORKFLOW
-                run_id     = $env:GITHUB_RUN_ID
-                repository = $env:GITHUB_REPOSITORY
-                updated_at = (Get-Date).ToUniversalTime().ToString("o")
-              } | ConvertTo-Json -Depth 4
-
-              Invoke-RestMethod `
-                -Uri $baseUrl `
-                -Method Put `
-                -ContentType "application/json; charset=utf-8" `
-                -Body $offlinePayload `
-                -TimeoutSec 20 | Out-Null
-
-              Write-Host "[OK] Firebase marked offline."
-            }
-            catch {
-              Write-Host "[WARN] Could not update Firebase offline: $($_.Exception.Message)"
-            }
-          }
-
-          Get-Process `
-            -Name "bore" `
-            -ErrorAction SilentlyContinue |
-            Stop-Process `
-              -Force `
-              -ErrorAction SilentlyContinue
+          Get-Process -Name "bore" -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction SilentlyContinue
 
           Remove-NetFirewallRule `
             -DisplayName "GitHub Actions RDP" `
@@ -734,4 +397,4 @@ jobs:
             -Name "Kenyuko" `
             -ErrorAction SilentlyContinue
 
-          Write-Host "[OK] Cleanup completed.
+          Write-Host "[OK] Cleanup completed."
