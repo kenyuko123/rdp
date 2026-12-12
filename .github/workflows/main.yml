@@ -15,8 +15,7 @@ permissions:
 jobs:
   rdp:
     runs-on: windows-latest
-    env:
-      FIREBASE_URL: ${{ secrets.FIREBASE_URL }}
+    
     timeout-minutes: 100
 
     steps:
